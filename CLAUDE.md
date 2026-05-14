@@ -17,12 +17,18 @@ Built on the vendored [Scrapling](Scrapling-main/) library, using its `Fetcher` 
   - [`crawl.py`](scraper/crawl.py) — BFS link-following crawler used as fallback when no sitemap exists. Uses `concurrent.futures.ThreadPoolExecutor`; obeys robots.txt by default.
   - [`urls.py`](scraper/urls.py) — URL normalization, same-origin check, filename derivation.
   - [`pipeline.py`](scraper/pipeline.py) — high-level `discover()` and `scrape_urls()` orchestrators.
-- [requirements.txt](requirements.txt) — pins `scrapling[ai]>=0.4.7`, `streamlit>=1.40`, `pandas>=2.0`.
+  - [`cleaners/`](scraper/cleaners/) — per-domain content cleaners (see "Cleaning" below).
+- [tests/](tests/) — pytest suite for the cleaners. Run with `pytest tests/`.
+- [cleaners.json](cleaners.json) — per-domain cleaner config. Ships with `lloydsbank.com → lloyds`. The Streamlit UI writes derived regex specs back to this file.
+- [.env.example](.env.example) — template for `.env` (gitignored). `ANTHROPIC_API_KEY` lives here.
+- [requirements.txt](requirements.txt) — pins `scrapling[ai]>=0.4.7`, `streamlit>=1.40`, `pandas>=2.0`, `anthropic>=0.40`, `ollama>=0.4`, `python-dotenv>=1.0`, `pytest>=8.0`.
 - [urls-to-scrape/](urls-to-scrape/) — input files for the CLI. One URL per line; blanks and `#` comments OK.
 - [Scrapling-main/](Scrapling-main/) — vendored library, reference only. We install Scrapling from PyPI.
 - `output/<domain>/` — generated output, partitioned per domain:
-  - `pages/*.md` — one file per scraped URL. Filenames are the URL path with `/` → `__`.
-  - `combined.md` — concatenation, with each section prefixed by `# <url>` and `---` separators.
+  - `pages/*.md` — one file per scraped URL (raw, full Markdown). Filenames are the URL path with `/` → `__`.
+  - `cleaned/*.md` — cleaner output, only present when a cleaner is configured for the domain and produced non-empty output.
+  - `combined.md` — concatenation of `pages/`, with each section prefixed by `# <url>` and `---` separators.
+  - `cleaned_combined.md` — concatenation of `cleaned/`, same shape.
   - `sitemap.txt` — the URL list that drove the run, reusable as CLI input.
 
 ## Setup
@@ -62,6 +68,47 @@ The CLI is sequential with a 1s polite delay between requests (~1.5s/URL wall ti
 3. Parse each sitemap as XML. `<sitemapindex>` entries recurse (up to depth 5); `<urlset>` entries yield page URLs.
 4. If still no URLs, BFS-crawl from the seed: `Fetcher.get` each page, extract `<a href>`, normalize, filter to same-origin + HTML-looking + robots-allowed, push novel URLs onto the queue with `depth+1`. Stops at `max_pages` (default 2000) or `max_depth` (default 6) or queue-empty.
 
+## Cleaning
+
+Each fetched page lands at `output/<domain>/pages/<slug>.md` as raw Markdown — full of nav menus and footer chrome. If a cleaner is configured for the domain (in [cleaners.json](cleaners.json)), the pipeline also writes a chrome-stripped twin to `output/<domain>/cleaned/<slug>.md` and builds `cleaned_combined.md` alongside it.
+
+**Architecture:**
+
+- [`scraper/cleaners/lloyds.py`](scraper/cleaners/lloyds.py) — hand-tuned regex cleaner for `lloydsbank.com` (port of the original `output/cleaner/clean_page.py`). Anchors on the first H1 setext underline (`^=+$`) for the title and the literal string `expandable section` for the footer cut. ~78% size reduction on the Lloyds savings corpus.
+- [`scraper/cleaners/regex_cleaner.py`](scraper/cleaners/regex_cleaner.py) — generic `RegexCleaner(spec)` driven by a `RegexSpec(start_pattern, end_pattern, title_offset)`. Same shape as Lloyds, configurable per-domain.
+- [`scraper/cleaners/llm_deriver.py`](scraper/cleaners/llm_deriver.py) — for new domains, asks an LLM to infer a `RegexSpec` from 3–5 sample raw pages. Validates by running the spec back over the samples; requires ≥80% to produce non-empty output.
+- [`scraper/cleaners/llm_client.py`](scraper/cleaners/llm_client.py) — provider abstraction. `anthropic` (`claude-sonnet-4-6` by default; reads `ANTHROPIC_API_KEY` from env / `.env`) and `ollama` (defaults to `llama3.2` at `http://localhost:11434`).
+- [`scraper/cleaners/registry.py`](scraper/cleaners/registry.py) — resolves a domain to a `Cleaner` via `cleaners.json`. Provides `get_cleaner_for(domain)`, `set_regex_spec(domain, spec)`.
+
+**Adding a cleaner for a new domain:**
+
+1. Run a scrape on the domain via the CLI or UI. Pages land at `output/<domain>/pages/`.
+2. In the Streamlit UI's **Cleaner** panel, pick a provider (Anthropic / Ollama), optionally override the model, click **Derive cleaner**. The LLM samples the raw pages and writes a regex spec back to `cleaners.json`.
+3. Click **Re-clean all existing pages** to apply the new cleaner to the already-scraped pages without re-fetching. Future scrapes apply the cleaner automatically.
+
+You can also hand-edit `cleaners.json`:
+
+```json
+{
+  "_default_provider": "anthropic",
+  "domains": {
+    "lloydsbank.com": {"type": "lloyds"},
+    "example.com": {
+      "type": "regex",
+      "spec": {
+        "start_pattern": "^# ",
+        "end_pattern": "^Related articles$",
+        "title_offset": 0,
+        "strip_trailing_blank": true
+      }
+    },
+    "noisy-site.example": {"type": "none"}
+  }
+}
+```
+
+`{"type": "none"}` disables cleaning for that domain explicitly.
+
 ## Escalating beyond static HTTP
 
 `scraper/fetch.py` uses `Fetcher.get` — fine for server-rendered pages. If a target site returns empty / blocked content, swap in a heavier fetcher:
@@ -83,3 +130,6 @@ See [Scrapling-main/agent-skill/Scrapling-Skill/SKILL.md](Scrapling-main/agent-s
 - Authentication / cookies for protected pages.
 - Persisting discovered sitemaps across UI sessions (we write `sitemap.txt` to disk but don't surface a "load previous" picker in the UI).
 - Concurrent fetches in the scrape phase (today: sequential with a 1s delay).
+- Per-page LLM cleaning fallback when rule derivation can't find shared markers.
+- Auto-derive cleaners on first encounter of a new domain (currently explicit user action).
+- Cleaner-spec versioning / migrations as the schema evolves.

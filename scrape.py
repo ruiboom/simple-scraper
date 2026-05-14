@@ -34,12 +34,29 @@ def main() -> int:
             print(f"[{i}/{total}] {url}")
         elif status == "failed":
             print(f"  -> failed: {url}", file=sys.stderr)
+        elif status == "uncleanable":
+            print(f"  -> uncleanable: {url}", file=sys.stderr)
+        # "ok" and "cleaned" are silent — avoids noise per page.
 
     result = scrape_urls(urls, on_progress=progress)
     print(
         f"\nDone. {result.successes}/{len(result.urls)} succeeded. "
         f"Output: {result.output_dir}/  Combined: {result.combined_path}"
     )
+    if result.cleaner_used:
+        print(
+            f"Cleaner: {result.cleaner_used}  Cleaned: {result.cleaned_count}/{len(result.urls)}"
+        )
+        if result.cleaned_dir:
+            print(f"Cleaned dir: {result.cleaned_dir}/")
+        if result.cleaned_combined_path:
+            print(f"Cleaned combined: {result.cleaned_combined_path}")
+    elif result.needs_derivation:
+        print(
+            "No cleaner configured for this domain. "
+            "Use the Streamlit UI to derive one with an LLM, "
+            "or add an entry to cleaners.json by hand."
+        )
     return 0 if result.failures == 0 else 2
 
 

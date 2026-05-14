@@ -1,0 +1,20 @@
+{
+  "_default_provider": "anthropic",
+  "domains": {
+    "lloydsbank.com": {
+      "type": "lloyds"
+    },
+    "monzo.com": {
+      "spec": {
+        "end_pattern": "^Site information and links$",
+        "start_pattern": "^\\[Skip to Content\\]\\(#mainContent\\)$",
+        "strip_trailing_blank": true,
+        "title_offset": 0
+      },
+      "type": "regex"
+    },
+    "www.lloydsbank.com": {
+      "type": "lloyds"
+    }
+  }
+}
